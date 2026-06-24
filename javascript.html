@@ -1,0 +1,321 @@
+<script>
+  let session = { usuario: '', role: '', email: '' };
+  let state = { view: 'summary', contaSelecionada: '', eventoSelecionadoId: '', eventoSelecionadoNome: '', contas: [], eventos: [], pedidos: [], pedidosSelecionados: [], statusContexto: '', grupoIdsOrigem: [], grupoIdsSelecionados: [] };
+
+  function formatCurrency(v) { return 'R$ ' + parseFloat(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 }); }
+
+  function showNotification(msg, type = 'success') {
+    const toast = document.getElementById('toastNotification');
+    document.getElementById('toastMessage').textContent = msg;
+    if (type === 'error') {
+      toast.className = "fixed bottom-5 right-5 z-50 bg-red-600 text-white text-xs font-bold px-5 py-3.5 rounded-xl shadow-2xl flex items-center gap-2 max-w-sm";
+      document.getElementById('toastIcon').textContent = "⚠️";
+    } else {
+      toast.className = "fixed bottom-5 right-5 z-50 bg-gray-900 text-white text-xs font-bold px-5 py-3.5 rounded-xl shadow-2xl flex items-center gap-2 max-w-sm";
+      document.getElementById('toastIcon').textContent = "✅";
+    }
+    toast.classList.add('show');
+    setTimeout(() => { toast.classList.remove('show'); }, 4000);
+  }
+
+  function triggerRealtimeUpdate() {
+    const icon = document.getElementById('refreshIconSvg');
+    icon.classList.add('animate-spin-click');
+    setTimeout(() => { icon.classList.remove('animate-spin-click'); }, 800);
+    showNotification('Buscando updates...', 'success');
+    loadSummary();
+  }
+
+  function realizarLogin() {
+    const u = document.getElementById('loginUser').value.trim();
+    const s = document.getElementById('loginPassword').value.trim();
+    const btn = document.getElementById('btnLogin');
+    
+    if (!u || !s) { showNotification('Preencha os campos para acessar.', 'error'); return; }
+    
+    btn.disabled = true;
+    btn.textContent = 'Autenticando...';
+    
+    google.script.run.withSuccessHandler(res => {
+      btn.disabled = false;
+      btn.textContent = 'Entrar no Sistema';
+      
+      if (res.success) {
+        session = res.user;
+        document.getElementById('loginScreen').classList.add('hidden');
+        document.getElementById('app').classList.remove('hidden');
+        document.getElementById('userDisplay').textContent = `Usuário: ${session.usuario}`;
+        
+        if (session.role === 'admin') {
+          document.getElementById('adminMenuBtn').classList.remove('hidden');
+        }
+        
+        showView('summary');
+      } else {
+        showNotification(res.message, 'error');
+      }
+    }).efetuarLogin(u, s);
+  }
+
+  function salvarNovoUsuario() {
+    const nu = document.getElementById('newUsername').value.trim();
+    const ns = document.getElementById('newPassword').value.trim();
+    const ne = document.getElementById('newEmail').value.trim();
+    const nr = document.getElementById('newRole').value;
+    const btn = document.getElementById('btnCreateUser');
+    
+    if(!nu || !ns || !ne) { showNotification('Preencha todos os campos do novo usuário.', 'error'); return; }
+    
+    btn.disabled = true;
+    btn.textContent = 'Salvando na planilha...';
+    
+    google.script.run.withSuccessHandler(res => {
+      btn.disabled = false;
+      btn.textContent = 'Registrar Usuário na Planilha';
+      if(res.success) {
+        showNotification(res.message, 'success');
+        document.getElementById('newUsername').value = '';
+        document.getElementById('newPassword').value = '';
+        document.getElementById('newEmail').value = '';
+      } else {
+        showNotification(res.message, 'error');
+      }
+    }).criarNovoUsuario(session.role, nu, ns, ne, nr);
+  }
+
+  function showView(viewName, data = null) {
+    state.view = viewName;
+    document.querySelectorAll('.view').forEach(v => v.classList.add('hidden'));
+    document.getElementById(`${viewName}View`).classList.remove('hidden');
+    
+    document.getElementById('bc-contas-sep').classList.toggle('hidden', viewName === 'summary' || viewName === 'statusDetails' || viewName === 'adminUsers');
+    document.getElementById('bc-contas').classList.toggle('hidden', viewName === 'summary' || viewName === 'statusDetails' || viewName === 'adminUsers');
+    document.getElementById('bc-eventos-sep').classList.toggle('hidden', viewName !== 'eventos' && viewName !== 'pedidos');
+    document.getElementById('bc-eventos').classList.toggle('hidden', viewName !== 'eventos' && viewName !== 'pedidos');
+
+    if (viewName === 'summary') loadSummary();
+    if (viewName === 'contas') loadContas();
+    if (viewName === 'eventos' && data) { state.contaSelecionada = data.conta; document.getElementById('currentContaTitle').textContent = data.conta; loadEventos(data.conta); }
+    if (viewName === 'pedidos' && data) { state.eventoSelecionadoId = data.id; state.eventoSelecionadoNome = data.nome; document.getElementById('currentEventoTitle').textContent = `${data.id} - ${data.nome}`; loadPedidos(data.id, state.contaSelecionada); }
+  }
+
+  function goBackToEventos() { showView('eventos', { conta: state.contaSelecionada }); }
+
+  function loadSummary() {
+    google.script.run.withSuccessHandler(res => {
+      document.getElementById('summaryPedidosPendentes').textContent = res.totalPedidosPendentes;
+      document.getElementById('summaryValorPendente').textContent = formatCurrency(res.valorTotalPendente);
+      document.getElementById('summaryContasPendentes').textContent = res.contasPendentes;
+      document.getElementById('summaryValidacaoQtd').textContent = `${res.totalValidacao} pedido(s)`;
+      document.getElementById('summaryValidacaoValor').textContent = formatCurrency(res.valorValidacao);
+      document.getElementById('summaryRecusadosQtd').textContent = `${res.totalRecusados} pedido(s)`;
+      document.getElementById('summaryRecusadosValor').textContent = formatCurrency(res.valorRecusados);
+      const now = new Date();
+      document.getElementById('lastUpdate').textContent = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+    }).getResumoGeral();
+  }
+
+  function showStatusDetails(statusTipo) {
+    state.statusContexto = statusTipo;
+    document.getElementById('ajustePainelBox').classList.add('hidden');
+    const container = document.getElementById('statusDetailsContainer');
+    document.getElementById('statusDetailsTitle').textContent = statusTipo === 'valida' ? 'Em Validação' : 'Recusados';
+    container.innerHTML = '<p class="text-xs text-gray-400 font-bold animate-pulse">Carregando listagem...</p>';
+    showView('statusDetails');
+    
+    google.script.run.withSuccessHandler(res => {
+      container.innerHTML = '';
+      if (!res || res.length === 0) { container.innerHTML = '<p class="text-xs text-gray-400">Nenhum pedido localizado.</p>'; return; }
+      res.forEach(item => {
+        const div = document.createElement('div');
+        div.className = 'p-4 border rounded-xl bg-white cursor-pointer hover:bg-pink-50/30 transition border-l-4 ' + (statusTipo === 'valida' ? 'border-yellow-400' : 'border-red-500');
+        div.onclick = () => iniciarEdicaoFluxo(item.ComprovanteUrl, item.Observacao, item.ID);
+        let obsHtml = statusTipo === 'recusa' ? `<div class="mt-3 p-2 bg-red-50 rounded-lg"><p class="text-[11px] font-bold text-red-700">MOTIVO DA RECUSA:</p><p class="text-xs text-red-900 mt-0.5">${item.Observacao}</p></div>` : `<div class="mt-2 text-[11px] text-gray-400"><span class="font-bold">Minha Nota:</span> ${item.Observacao}</div>`;
+        div.innerHTML = `<div class="flex justify-between items-start"><div><span class="text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded font-mono font-bold">#${item.ID}</span><h4 class="font-bold text-sm text-gray-900 mt-1">${item.Evento}</h4><p class="text-xs text-gray-400">${item.Conta} | <span class="text-primary font-bold">Clique para Ajustar 📝</span></p></div><div class="text-right"><span class="text-sm font-black text-gray-950">${formatCurrency(item.Valor)}</span></div></div>${obsHtml}`;
+        container.appendChild(div);
+      });
+    }).getPedidosPorStatus(statusTipo);
+  }
+
+  function iniciarEdicaoFluxo(comprovanteUrl, obsAtual, pedidoIdReferencia) {
+    const listContainer = document.getElementById('ajustePedidosListContainer');
+    listContainer.innerHTML = '<p class="text-xs text-gray-400 animate-pulse">Carregando lote...</p>';
+    document.getElementById('ajustePainelBox').classList.remove('hidden');
+    document.getElementById('ajusteObs').value = state.statusContexto === 'recusa' ? '' : obsAtual;
+    document.getElementById('ajusteFile').value = ''; 
+    
+    google.script.run.withSuccessHandler(pedidosLote => {
+      listContainer.innerHTML = '';
+      state.grupoIdsOrigem = pedidosLote.map(x => x.ID);
+      state.grupoIdsSelecionados = [...state.grupoIdsOrigem];
+      pedidosLote.forEach(p => {
+        const lbl = document.createElement('label');
+        lbl.className = 'flex items-center justify-between bg-white border p-2.5 rounded-lg cursor-pointer hover:bg-gray-100 transition text-xs';
+        lbl.innerHTML = `<div class="flex items-center space-x-2"><input type="checkbox" value="${p.ID}" checked onchange="toggleAjustePedido('${p.ID}')" class="rounded text-primary w-3.5 h-3.5"><span>#${p.ID} | ${p.Bilheteiro}</span></div><span class="font-bold">${formatCurrency(p.Valor)}</span>`;
+        listContainer.appendChild(lbl);
+      });
+      atualizarFormAjuste();
+    }).obterPedidosMesmoEnvio(comprovanteUrl, state.statusContexto, pedidoIdReferencia);
+  }
+
+  function toggleAjustePedido(id) {
+    if (state.grupoIdsSelecionados.includes(id)) { state.grupoIdsSelecionados = state.grupoIdsSelecionados.filter(x => x !== id); } else { state.grupoIdsSelecionados.push(id); }
+    atualizarFormAjuste();
+  }
+
+  function atualizarFormAjuste() {
+    const fileInp = document.getElementById('ajusteFile');
+    const btn = document.getElementById('btnSalvarAjuste');
+    const temArquivo = fileInp.files.length > 0;
+    const temItens = state.grupoIdsSelecionados.length > 0;
+    
+    document.getElementById('ajusteContadorTexto').textContent = `${state.grupoIdsSelecionados.length} selecionado(s) para reenvio`;
+    
+    if (temItens && temArquivo) {
+      btn.disabled = false;
+      btn.className = "w-full bg-primary hover:bg-primary-dark text-white font-bold text-xs py-2 rounded shadow transition cursor-pointer";
+      btn.textContent = "Salvar Alterações";
+    } else {
+      btn.disabled = true;
+      btn.className = "w-full bg-gray-300 text-gray-500 font-bold text-xs py-2 rounded shadow transition cursor-not-allowed";
+      btn.textContent = !temItens ? "Selecione ao menos 1 item" : "Anexe o novo comprovante";
+    }
+  }
+
+  function executarSalvarAjuste() {
+    const fileInp = document.getElementById('ajusteFile');
+    if (fileInp.files.length === 0) { 
+      showNotification('O anexo do comprovante é obrigatório.', 'error'); 
+      return; 
+    }
+    
+    const btn = document.getElementById('btnSalvarAjuste');
+    const obs = document.getElementById('ajusteObs').value;
+    btn.disabled = true; 
+    btn.textContent = 'Atualizando arquivo...';
+    
+    const file = fileInp.files[0];
+    const reader = new FileReader();
+    reader.onload = function(e) { 
+      google.script.run.withSuccessHandler(res => { 
+        showNotification(res.message, 'success'); 
+        document.getElementById('ajusteFile').value = ''; 
+        document.getElementById('ajustePainelBox').classList.add('hidden'); 
+        showStatusDetails(state.statusContexto); 
+      }).salvarAjusteLote(state.grupoIdsSelecionados, state.grupoIdsOrigem, e.target.result, file.name, obs); 
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function loadContas() {
+    document.getElementById('contasContainer').innerHTML = '<p class="text-xs text-gray-400 animate-pulse">Carregando...</p>';
+    google.script.run.withSuccessHandler(res => { state.contas = res || []; renderContas(state.contas); }).getContasPendentes();
+  }
+
+  function renderContas(lista) {
+    const c = document.getElementById('contasContainer'); c.innerHTML = '';
+    if(lista.length === 0) { c.innerHTML = '<p class="text-xs text-gray-400">Nenhuma pendência.</p>'; return; }
+    lista.forEach(item => {
+      const div = document.createElement('div');
+      div.className = 'bg-white border p-4 rounded-xl shadow-sm cursor-pointer card-hover border-l-4 border-primary flex justify-between items-center';
+      div.onclick = () => showView('eventos', { conta: item.Nome });
+      div.innerHTML = `<div><h3 class="font-bold text-sm text-gray-900">${item.Nome}</h3><p class="text-xs text-gray-400 mt-0.5">${item.TotalEventosPendentes} evento(s)</p></div><span class="text-sm font-black text-primary">${formatCurrency(item.TotalValorPendente)}</span>`;
+      c.appendChild(div);
+    });
+  }
+
+  function filterContas() { const query = document.getElementById('searchContaInput').value.toLowerCase(); renderContas(state.contas.filter(x => x.Nome.toLowerCase().includes(query))); }
+
+  function loadEventos(conta) {
+    document.getElementById('eventosContainer').innerHTML = '<p class="text-xs text-gray-400 animate-pulse">Carregando...</p>';
+    google.script.run.withSuccessHandler(res => { state.eventos = res || []; renderEventos(state.eventos); }).getEventosByConta(conta);
+  }
+
+  function renderEventos(lista) {
+    const c = document.getElementById('eventosContainer'); c.innerHTML = '';
+    if(lista.length === 0) { c.innerHTML = '<p class="text-xs text-gray-400">Nenhum evento.</p>'; return; }
+    lista.forEach(item => {
+      const div = document.createElement('div');
+      div.className = 'bg-white border p-4 rounded-xl shadow-sm cursor-pointer card-hover flex justify-between items-center';
+      div.onclick = () => showView('pedidos', { id: item.ID, nome: item.Nome });
+      div.innerHTML = `<div><span class="text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded font-mono font-bold">${item.ID}</span><h3 class="font-bold text-xs text-gray-900 mt-1">${item.Nome}</h3><p class="text-[11px] text-gray-400">Data: ${item.Data} | ${item.TotalPedidosPendentes} pedidos</p></div><span class="text-xs font-black text-gray-950">${formatCurrency(item.TotalValorPendente)}</span>`;
+      c.appendChild(div);
+    });
+  }
+
+  function filterEventos() { const query = document.getElementById('searchEventoInput').value.trim().toLowerCase(); renderEventos(state.eventos.filter(x => String(x.Nome||'').toLowerCase().includes(query) || String(x.ID||'').includes(query))); }
+
+  function loadPedidos(eventoId, conta) {
+    document.getElementById('pedidosContainer').innerHTML = '<p class="text-xs text-gray-400 animate-pulse">Buscando...</p>';
+    state.pedidosSelecionados = []; 
+    updateConciliacaoForm(); 
+    document.getElementById('selectAllCheckbox').checked = false;
+    document.getElementById('comprovanteFile').value = ''; 
+    google.script.run.withSuccessHandler(res => { state.pedidos = res || []; renderPedidos(); }).getPedidosByEventoIdAndConta(eventoId, conta);
+  }
+
+  function renderPedidos() {
+    const c = document.getElementById('pedidosContainer'); c.innerHTML = '';
+    if(state.pedidos.length === 0) { c.innerHTML = '<p class="text-xs text-gray-400">Processados!</p>'; return; }
+    state.pedidos.forEach(p => {
+      const div = document.createElement('label'); div.className = 'flex items-center justify-between bg-gray-50 border p-3 rounded-lg cursor-pointer hover:bg-gray-100 transition';
+      const isChecked = state.pedidosSelecionados.includes(p.ID) ? 'checked' : '';
+      div.innerHTML = `<div class="flex items-center space-x-3"><input type="checkbox" value="${p.ID}" ${isChecked} onchange="togglePedido('${p.ID}')" class="rounded text-primary w-4 h-4"><div><p class="text-xs font-mono font-bold text-gray-900">#${p.ID}</p><p class="text-[11px] text-gray-400">Bilheteiro: ${p.Bilheteiro}</p></div></div><span class="text-xs font-bold text-gray-900">${formatCurrency(p.Valor)}</span>`;
+      c.appendChild(div);
+    });
+  }
+
+  function togglePedido(id) { if (state.pedidosSelecionados.includes(id)) { state.pedidosSelecionados = state.pedidosSelecionados.filter(x => x !== id); } else { state.pedidosSelecionados.push(id); } updateConciliacaoForm(); }
+  
+  function toggleSelectAll() { state.pedidosSelecionados = document.getElementById('selectAllCheckbox').checked ? state.pedidos.map(x => x.ID) : []; renderPedidos(); updateConciliacaoForm(); }
+  
+  function updateConciliacaoForm() {
+    const count = state.pedidosSelecionados.length; let soma = 0;
+    state.pedidos.forEach(p => { if (state.pedidosSelecionados.includes(p.ID)) soma += p.Valor; });
+    document.getElementById('selectedCountText').textContent = `${count} selecionado(s) - ${formatCurrency(soma)}`;
+    
+    const fileInp = document.getElementById('comprovanteFile');
+    const btn = document.getElementById('btnSalvar');
+    const temArquivo = fileInp.files.length > 0;
+    
+    if (count > 0 && temArquivo) {
+      btn.disabled = false;
+      btn.className = "w-full bg-primary hover:bg-primary-dark text-white font-bold text-sm py-3 rounded-lg shadow-sm transition cursor-pointer";
+      btn.textContent = "Salvar em Validação";
+    } else {
+      btn.disabled = true;
+      btn.className = "w-full bg-gray-300 text-gray-500 font-bold text-sm py-3 rounded-lg shadow-sm transition cursor-not-allowed";
+      btn.textContent = count === 0 ? "Selecione ao menos 1 item" : "Anexe o arquivo de comprovante";
+    }
+  }
+
+  function submitConciliacao() {
+    const fileInput = document.getElementById('comprovanteFile');
+    if (fileInput.files.length === 0) { 
+      showNotification('O arquivo de comprovante é estritamente obrigatório.', 'error'); 
+      return; 
+    }
+    
+    const btn = document.getElementById('btnSalvar'); 
+    const obs = document.getElementById('observacaoInput').value;
+    btn.disabled = true; 
+    btn.textContent = 'Enviando...';
+    
+    const file = fileInput.files[0]; 
+    const reader = new FileReader();
+    reader.onload = function(e) { 
+      google.script.run.withSuccessHandler(res => { 
+        if (res.success) { 
+          showNotification(res.message, 'success'); 
+          document.getElementById('comprovanteFile').value = ''; 
+          document.getElementById('observacaoInput').value = ''; 
+          loadPedidos(state.eventoSelecionadoId, state.contaSelecionada); 
+        } else { 
+          showNotification(res.message, 'error'); 
+          updateConciliacaoForm(); 
+        } 
+      }).conciliarPedidos(state.pedidosSelecionados, e.target.result, file.name, obs); 
+    };
+    reader.readAsDataURL(file);
+  }
+</script>
